@@ -1,0 +1,132 @@
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import roc_auc_score, roc_curve
+
+RANDOM_SEED = 42
+np.random.seed(RANDOM_SEED)
+rng = np.random.default_rng(RANDOM_SEED)
+
+n = 109
+forced_improved_count = 11
+N_full = 304
+
+prop_sex_male = 150 / N_full
+prop_sex_female = 154 / N_full
+age_probs = [13/N_full, 56/N_full, 137/N_full, 98/N_full]
+locality_probs = [129/N_full, 175/N_full]
+employment_probs = [120/N_full, 184/N_full]
+duration_probs = [23/N_full, 104/N_full, 63/N_full, 114/N_full]
+prescribed_prob = 33 / N_full
+wear_prob_if_prescribed = 19 / 33
+wear_prob_if_not = 0.03
+
+sex = rng.choice(['Male', 'Female'], size=n, p=[prop_sex_male, prop_sex_female])
+age_group = rng.choice(['<30', '30–45', '46–60', '>60'], size=n, p=age_probs)
+locality = rng.choice(['Rural', 'Urban'], size=n, p=locality_probs)
+employment_status = rng.choice(['Employed', 'Unemployed'], size=n, p=employment_probs)
+diabetes_duration = rng.choice(['<1 year', '1–5 years', '5–10 years', '>10 years'], size=n, p=duration_probs)
+barefoot_habit = rng.choice(['Yes','No'], size=n, p=[182/N_full, 122/N_full])
+foot_complication_type = rng.choice(['Swelling', 'Neuropathy'], size=n, p=[0.5, 0.5])
+complication_severity = ['Non-severe'] * n
+complication_status = rng.choice(['Healed', 'Recurrent', 'Ongoing'], size=n, p=[0.35, 0.45, 0.20])
+doctor_prescribed = rng.choice(['Yes','No'], size=n, p=[prescribed_prob, 1-prescribed_prob])
+
+wear_regularly = np.array([
+    'Yes' if rng.random() < (wear_prob_if_prescribed if doctor_prescribed[i] == 'Yes' else wear_prob_if_not) else 'No'
+    for i in range(n)
+])
+
+wear_indices = np.where(wear_regularly == 'Yes')[0]
+if wear_indices.size < forced_improved_count:
+    needed = forced_improved_count - wear_indices.size
+    candidates = np.where((doctor_prescribed == 'Yes') & (wear_regularly == 'No'))[0]
+    to_flip = []
+    if candidates.size >= needed:
+        to_flip = rng.choice(candidates, size=needed, replace=False).tolist()
+    else:
+        to_flip = candidates.tolist()
+    remaining = needed - len(to_flip)
+    other_candidates = np.where(wear_regularly == 'No')[0]
+    if other_candidates.size >= remaining:
+        to_flip.extend(rng.choice(other_candidates, size=remaining, replace=False).tolist())
+    for idx in to_flip:
+        wear_regularly[idx] = 'Yes'
+    wear_indices = np.where(wear_regularly == 'Yes')[0]
+
+footwear_concern = rng.choice(['Yes', 'No'], size=n, p=[0.57, 0.43])
+comfort_therapeutic_footwear = np.array([
+    rng.choice(['Worst','Poor','Average','Good','Excellent'], p=[0.05,0.0,0.35,0.50,0.10])
+    if wear_regularly[i] == 'Yes' else np.nan
+    for i in range(n)
+])
+availability_in_market = rng.choice(['Adequate','Inadequate'], size=n, p=[0.4,0.6])
+
+improved_non_severe = np.zeros(n, dtype=int)
+wear_indices = np.where(wear_regularly == 'Yes')[0]
+chosen_improved = rng.choice(wear_indices, size=forced_improved_count, replace=False)
+improved_non_severe[chosen_improved] = 1
+for idx in chosen_improved:
+    complication_status[idx] = 'Healed'
+
+df = pd.DataFrame({
+    'sex': sex,
+    'age_group': age_group,
+    'locality': locality,
+    'employment_status': employment_status,
+    'diabetes_duration': diabetes_duration,
+    'barefoot_habit': barefoot_habit,
+    'foot_complication_type': foot_complication_type,
+    'complication_severity': complication_severity,
+    'complication_status': complication_status,
+    'doctor_prescribed': doctor_prescribed,
+    'wear_regularly': wear_regularly,
+    'footwear_concern': footwear_concern,
+    'comfort_therapeutic_footwear': comfort_therapeutic_footwear,
+    'availability_in_market': availability_in_market,
+    'improved_non_severe': improved_non_severe
+})
+
+X = df.drop(columns=['improved_non_severe'])
+y = df['improved_non_severe']
+cat_cols = X.columns.tolist()
+preproc = ColumnTransformer([('cat', OneHotEncoder(handle_unknown='ignore', sparse=False), cat_cols)])
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.25, random_state=RANDOM_SEED, stratify=y)
+
+pipe_log = Pipeline([('pre', preproc), ('clf', LogisticRegression(max_iter=1000, solver='liblinear'))])
+pipe_rf = Pipeline([('pre', preproc), ('clf', RandomForestClassifier(n_estimators=300, random_state=RANDOM_SEED))])
+pipe_log.fit(X_train, y_train)
+pipe_rf.fit(X_train, y_train)
+
+y_proba_log = pipe_log.predict_proba(X_test)[:, 1]
+y_proba_rf = pipe_rf.predict_proba(X_test)[:, 1]
+
+fpr1, tpr1, _ = roc_curve(y_test, y_proba_log)
+fpr2, tpr2, _ = roc_curve(y_test, y_proba_rf)
+plt.figure(figsize=(6,5))
+plt.plot(fpr1, tpr1, label=f'Logistic AUC={roc_auc_score(y_test, y_proba_log):.2f}')
+plt.plot(fpr2, tpr2, label=f'RandomForest AUC={roc_auc_score(y_test, y_proba_rf):.2f}')
+plt.plot([0,1],[0,1],'--', color='gray')
+plt.xlabel('False Positive Rate')
+plt.ylabel('True Positive Rate')
+plt.title('ROC Curves — Improvement in Non-Severe Complications')
+plt.legend()
+plt.grid(True)
+plt.tight_layout()
+plt.savefig('nonsevere_ROC_curve.png', dpi=200)
+plt.close()
+
+ohe = pipe_rf.named_steps['pre'].named_transformers_['cat']
+feature_names = ohe.get_feature_names_out(cat_cols)
+fi = pd.Series(pipe_rf.named_steps['clf'].feature_importances_, index=feature_names).sort_values(ascending=False)
+odds_table = pd.DataFrame({'Feature': feature_names, 'Odds_Ratio': np.exp(pipe_log.named_steps['clf'].coef_[0])}).sort_values(by='Odds_Ratio', ascending=False)
+
+df.to_csv('nonsevere_dataset_for_modeling.csv', index=False)
+odds_table.to_csv('logistic_odds_ratios.csv', index=False)
+fi.to_csv('rf_feature_importances.csv')
